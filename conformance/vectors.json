@@ -185,6 +185,152 @@
         }
       },
       "tool_categories": {}
+    },
+    "threshold_rules": {
+      "org_id": "00000000-0000-0000-0000-0000000000cf",
+      "agent_key": "conformance",
+      "environment": "staging",
+      "version": "conformance-rules-1",
+      "etag": "conformance-rules-1",
+      "issued_at": "2026-12-11T00:00:00.000Z",
+      "not_before": "2026-12-11T00:00:00.000Z",
+      "expires_at": "2026-12-11T06:00:00.000Z",
+      "grace_ms": 3600000,
+      "default_tier": "velocity",
+      "tools": {
+        "billing.create_invoice": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "amount",
+              "op": "gte",
+              "value": 250,
+              "effect": "require_approval",
+              "reason": "invoice_gte_250"
+            }
+          ]
+        },
+        "billing.wire_transfer": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "amount",
+              "op": "gte",
+              "value": 250,
+              "effect": "require_approval",
+              "reason": "wire_gte_250"
+            },
+            {
+              "field": "amount",
+              "op": "gte",
+              "value": 10000,
+              "effect": "deny",
+              "reason": "wire_gte_10000"
+            }
+          ]
+        },
+        "billing.nested_invoice": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "invoice.total_usd",
+              "op": "gt",
+              "value": 250,
+              "effect": "require_approval",
+              "reason": "nested_gt_250"
+            }
+          ]
+        },
+        "email.send": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "recipient.domain",
+              "op": "not_in",
+              "value": ["i49group.com", "promptforge.ai"],
+              "effect": "require_approval",
+              "reason": "external_recipient"
+            },
+            {
+              "field": "body",
+              "op": "contains",
+              "value": "confidential",
+              "effect": "require_approval",
+              "reason": "confidential_body"
+            }
+          ]
+        },
+        "fs.write": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "path",
+              "op": "matches_prefix",
+              "value": "/etc/",
+              "effect": "deny",
+              "reason": "system_etc_path"
+            }
+          ]
+        },
+        "flags.check": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "flag",
+              "op": "eq",
+              "value": 1,
+              "effect": "deny",
+              "reason": "numeric_one_denied"
+            }
+          ]
+        },
+        "broken.unknown_op": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": [
+            {
+              "field": "amount",
+              "op": "regex_evil",
+              "value": ".*",
+              "effect": "require_approval"
+            }
+          ]
+        },
+        "monotonic.gated_base": {
+          "granted": true,
+          "tier": "efficiency",
+          "requires_approval": true,
+          "rules": [
+            {
+              "field": "amount",
+              "op": "lt",
+              "value": 250,
+              "effect": "allow",
+              "reason": "small_amount"
+            }
+          ]
+        },
+        "compat.empty_rules": {
+          "granted": true,
+          "tier": "velocity",
+          "requires_approval": false,
+          "rules": []
+        }
+      },
+      "tool_categories": {}
     }
   },
   "cases": [
@@ -723,6 +869,357 @@
         "reasons": [
           "tier:efficiency",
           "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-invoice-below-250-allows",
+      "why": "P-505 canonical $250 invoice gate: below threshold preserves base allow without approval.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "resource_hints": {
+        "amount": 150
+      },
+      "expect": {
+        "decision": "allow",
+        "tier": "velocity",
+        "requires_approval": false,
+        "reasons": [
+          "tier:velocity"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-invoice-at-250-requires-approval",
+      "why": "P-505 canonical $250 invoice gate: at threshold matches gte rule and requires human approval.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "resource_hints": {
+        "amount": 250
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:invoice_gte_250",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-invoice-decimal-string-parses",
+      "why": "Plain decimal strings like \"250.50\" parse deterministically and identically across TS and Python.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "resource_hints": {
+        "amount": "250.50"
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:invoice_gte_250",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-missing-hints-fails-closed-to-strictest-effect",
+      "why": "P-505 D3: omitting resource_hints on a tool with rules fails closed to the strictest rule effect (require_approval here).",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_missing_field:amount",
+          "rule_fail_closed:require_approval",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-unparseable-currency-string-fails-closed",
+      "why": "Currency-formatted or non-numeric strings like \"$500\" must not silently fail to match; they fail closed to strictest rule effect.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "resource_hints": {
+        "amount": "$500"
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_type_mismatch:amount",
+          "rule_fail_closed:require_approval",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-boolean-rejected-for-numeric-op",
+      "why": "In Python bool subclasses int (True == 1). Both evaluators must reject booleans on numeric operators and fail closed.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.create_invoice",
+      "resource_hints": {
+        "amount": true
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_type_mismatch:amount",
+          "rule_fail_closed:require_approval",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-multi-rule-middle-tier-requires-approval",
+      "why": "When two rules exist (gte 250 -> require_approval, gte 10000 -> deny), 500 matches only the first rule.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.wire_transfer",
+      "resource_hints": {
+        "amount": 500
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:wire_gte_250",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-multi-rule-most-restrictive-wins-deny",
+      "why": "When both rules match (amount 10000), deny beats require_approval.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.wire_transfer",
+      "resource_hints": {
+        "amount": 10000
+      },
+      "expect": {
+        "decision": "deny",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:wire_gte_250",
+          "rule_matched:wire_gte_10000"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-multi-rule-missing-field-fails-closed-to-deny",
+      "why": "P-505 D3: when any rule on the tool has effect=deny, a missing field fails closed to deny.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.wire_transfer",
+      "resource_hints": {},
+      "expect": {
+        "decision": "deny",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_missing_field:amount",
+          "rule_fail_closed:deny"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-nested-dot-path-matches",
+      "why": "Dot-path field resolution walks nested objects in resource_hints.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "billing.nested_invoice",
+      "resource_hints": {
+        "invoice": {
+          "total_usd": 300
+        }
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:nested_gt_250",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-not-in-and-contains-internal-safe-allows",
+      "why": "Internal recipient domain and non-confidential body satisfy both predicates without triggering.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "email.send",
+      "resource_hints": {
+        "recipient": {
+          "domain": "i49group.com"
+        },
+        "body": "Status update for Friday"
+      },
+      "expect": {
+        "decision": "allow",
+        "tier": "velocity",
+        "requires_approval": false,
+        "reasons": [
+          "tier:velocity"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-not-in-external-recipient-requires-approval",
+      "why": "External domain triggers not_in predicate; body contains also checked.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "email.send",
+      "resource_hints": {
+        "recipient": {
+          "domain": "external.example"
+        },
+        "body": "confidential pricing sheet"
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:external_recipient",
+          "rule_matched:confidential_body",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-matches-prefix-denies-system-path",
+      "why": "matches_prefix denies writes under /etc/.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "fs.write",
+      "resource_hints": {
+        "path": "/etc/passwd"
+      },
+      "expect": {
+        "decision": "deny",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_matched:system_etc_path"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-strict-eq-bool-is-not-number",
+      "why": "In Python True == 1. Strict scalar equality must distinguish booleans from numbers.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "flags.check",
+      "resource_hints": {
+        "flag": true
+      },
+      "expect": {
+        "decision": "allow",
+        "tier": "velocity",
+        "requires_approval": false,
+        "reasons": [
+          "tier:velocity"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-unknown-operator-fails-closed-deny",
+      "why": "P-505 D4: an unknown predicate operator in a bundle must always fail closed to deny.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "broken.unknown_op",
+      "resource_hints": {
+        "amount": 10
+      },
+      "expect": {
+        "decision": "deny",
+        "tier": "velocity",
+        "requires_approval": true,
+        "reasons": [
+          "tier:velocity",
+          "rule_invalid_operator"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-rules-are-monotonic-never-loosen-base-approval",
+      "why": "An allow rule can never loosen a tool whose base decision already requires approval.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "monotonic.gated_base",
+      "resource_hints": {
+        "amount": 50
+      },
+      "expect": {
+        "decision": "require_approval",
+        "tier": "efficiency",
+        "requires_approval": true,
+        "reasons": [
+          "tier:efficiency",
+          "rule_matched:small_amount",
+          "requires_approval"
+        ],
+        "category": null
+      }
+    },
+    {
+      "id": "threshold-empty-rules-preserves-v02-behaviour",
+      "why": "An explicit empty rules array behaves identically to omitting rules.",
+      "bundle": "threshold_rules",
+      "pdp_state": "normal",
+      "tool_name": "compat.empty_rules",
+      "expect": {
+        "decision": "allow",
+        "tier": "velocity",
+        "requires_approval": false,
+        "reasons": [
+          "tier:velocity"
         ],
         "category": null
       }

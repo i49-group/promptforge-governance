@@ -2,6 +2,20 @@
 
 `@i49-group/governance-pdp` and `@i49-group/plugin-hermes` share one version.
 
+## 0.3.0
+
+- **Operational threshold predicates (`ToolPolicy.rules[]`, P-505).** Additive `ToolPolicyCondition`
+  support (`lt`, `lte`, `gt`, `gte`, `eq`, `neq`, `in`, `not_in`, `contains`, `matches_prefix`)
+  evaluated in-process against `resource_hints` / tool arguments in both
+  `@i49-group/governance-pdp` and `hermes-plugin/pdp.py`.
+- **Fail-closed semantics.** Missing or unparseable fields fail closed to the strictest effect
+  declared in the tool's `rules[]` (at least `require_approval`, or `deny` if any rule has
+  `effect: 'deny'`). Unknown operators and malformed rules fail closed to `deny`. Rules are
+  monotonic (`most-restrictive-wins`) and never loosen a base `require_approval` or `deny`.
+- **Cross-language parity.** 17 new golden vectors added to `conformance/vectors.json` verified
+  identically by TypeScript and Python conformance suites. 100% backward-compatible for bundles
+  without `rules[]`.
+
 ## 0.2.1
 
 - **Staged releases.** Each version is staged on npm by the `publish` workflow and goes live only

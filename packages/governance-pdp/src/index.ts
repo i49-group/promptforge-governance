@@ -6,13 +6,19 @@
  */
 
 export { createGovernancePdp, GovernanceFetchError } from './pdp';
-export { evaluateAgainstBundle, resolveToolPolicy } from './evaluate';
+export {
+  CONDITION_OPS,
+  evaluateAgainstBundle,
+  resolveToolPolicy,
+} from './evaluate';
 export { derivePdpState } from './state-machine';
 export { canonicalJson } from './canonical';
 export { signPayloadHs256, verifyPayloadHs256 } from './verify';
 
 export type {
   BundleFetchOutcome,
+  ConditionOp,
+  ConditionScalar,
   ContextAssemblyType,
   EvaluateDecision,
   EvaluateRequest,
@@ -28,4 +34,5 @@ export type {
   PolicyBundlePayload,
   SignedPolicyBundle,
   ToolPolicy,
+  ToolPolicyCondition,
 } from './types';

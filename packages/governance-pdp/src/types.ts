@@ -4,6 +4,41 @@ export type ContextAssemblyType = 'soul' | 'principles' | 'operational' | 'knowl
 export type EvaluateDecision = 'allow' | 'require_approval' | 'deny';
 export type PdpState = 'normal' | 'cached' | 'grace' | 'fail_closed';
 
+export type ConditionOp =
+  | 'lt'
+  | 'lte'
+  | 'gt'
+  | 'gte'
+  | 'eq'
+  | 'neq'
+  | 'in'
+  | 'not_in'
+  | 'contains'
+  | 'matches_prefix';
+
+export type ConditionScalar = string | number | boolean;
+
+/**
+ * Deterministic operational-threshold predicate attached to a ToolPolicy.
+ * Evaluated in-process by the PDP against `request.resource_hints` (or host tool args).
+ *
+ * Semantics (P-505 / v0.3.0):
+ * - Most-restrictive-wins combined with the tool's base decision (`allow < require_approval < deny`).
+ * - Missing or unparseable fields fail closed to the strictest effect declared in `rules[]`
+ *   (at least `require_approval`, or `deny` if any rule has `effect: 'deny'`).
+ * - Unknown operators or malformed rules fail closed to `deny`.
+ */
+export interface ToolPolicyCondition {
+  /** Dot-path into `request.resource_hints` (e.g. `"amount"`, `"invoice.total_usd"`, `"recipient.domain"`). */
+  field: string;
+  op: ConditionOp;
+  value: ConditionScalar | ConditionScalar[];
+  /** Effect applied when this predicate matches. */
+  effect: EvaluateDecision;
+  /** Optional short reason tag surfaced as `rule_matched:<reason>` in `EvaluateResult.reasons`. */
+  reason?: string;
+}
+
 export interface GovernanceContextRef {
   id: string;
   name: string;
@@ -55,6 +90,11 @@ export interface ToolPolicy {
    * approved on its own.
    */
   category?: string;
+  /**
+   * Optional operational-threshold predicates evaluated against `request.resource_hints`.
+   * Additive in v0.3.0: omitting `rules` (or passing `[]`) preserves v0.2.x behaviour identically.
+   */
+  rules?: ToolPolicyCondition[];
 }
 
 export interface PolicyBundlePayload {

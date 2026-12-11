@@ -74,7 +74,8 @@ jobs:
     # pyproject.toml declares requires-python >= 3.9. Prove the floor rather than trusting
     # it: the plugin is dropped onto hosts we do not control, stock macOS still ships 3.9,
     # and the oldest supported interpreter is the one most likely to be there.
-    runs-on: ubuntu-latest
+    # Pin to ubuntu-24.04 because actions/python-versions does not publish Python 3.9 for ubuntu-26.04.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.9', '3.13']

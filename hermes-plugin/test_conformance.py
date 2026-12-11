@@ -47,6 +47,7 @@ class ConformanceTests(unittest.TestCase):
                     payload,
                     case["tool_name"],
                     pdp_state=case["pdp_state"],
+                    resource_hints=case.get("resource_hints"),
                 )
                 actual = {
                     "decision": result["decision"],

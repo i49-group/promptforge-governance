@@ -11,6 +11,8 @@ import base64
 import hashlib
 import hmac
 import json
+import math
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +37,24 @@ class PdpError(Exception):
 
 
 TIER_RANK = {"velocity": 1, "efficiency": 2, "control": 3}
+
+CONDITION_OPS = frozenset(
+    (
+        "lt",
+        "lte",
+        "gt",
+        "gte",
+        "eq",
+        "neq",
+        "in",
+        "not_in",
+        "contains",
+        "matches_prefix",
+    )
+)
+
+_FORBIDDEN_PATH_SEGMENTS = frozenset(("__proto__", "constructor", "prototype"))
+_PLAIN_DECIMAL_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 # Sentinel for a 304: the server confirmed our cached copy is current.
 NOT_MODIFIED = object()
@@ -78,11 +98,138 @@ def _max_tier(a: Optional[str], b: Optional[str]) -> str:
     return left if TIER_RANK.get(left, 2) >= TIER_RANK.get(right, 2) else right
 
 
+def _max_decision(a: str, b: str) -> str:
+    return a if _DECISION_RANK.get(a, 2) >= _DECISION_RANK.get(b, 2) else b
+
+
+def _is_valid_field_path(field: Any) -> bool:
+    if not isinstance(field, str) or len(field) == 0:
+        return False
+    for seg in field.split("."):
+        if len(seg) == 0 or seg in _FORBIDDEN_PATH_SEGMENTS:
+            return False
+    return True
+
+
+def _is_condition_scalar(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return True
+    if isinstance(value, (int, float)):
+        return math.isfinite(value)
+    return False
+
+
+def _parse_finite_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if not _PLAIN_DECIMAL_RE.match(trimmed):
+            return None
+        try:
+            parsed = float(trimmed)
+        except ValueError:
+            return None
+        return parsed if math.isfinite(parsed) else None
+    return None
+
+
+def _strict_scalar_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isfinite(a) and math.isfinite(b) and float(a) == float(b)
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b
+    return False
+
+
+def _resolve_field(hints: Optional[dict], field_path: str) -> tuple[bool, Any]:
+    if not isinstance(hints, dict):
+        return (False, None)
+    if field_path in hints and hints[field_path] is not None:
+        return (True, hints[field_path])
+    current: Any = hints
+    for seg in field_path.split("."):
+        if not isinstance(current, dict) or seg not in current:
+            return (False, None)
+        current = current[seg]
+    if current is None:
+        return (False, None)
+    return (True, current)
+
+
+def _push_unique(reasons: list[str], reason: str) -> None:
+    if reason not in reasons:
+        reasons.append(reason)
+
+
+def _evaluate_single_predicate(op: str, actual: Any, expected: Any) -> str:
+    if op in ("lt", "lte", "gt", "gte"):
+        a = _parse_finite_number(actual)
+        b = _parse_finite_number(expected)
+        if a is None or b is None:
+            return "type_mismatch"
+        if op == "lt":
+            matched = a < b
+        elif op == "lte":
+            matched = a <= b
+        elif op == "gt":
+            matched = a > b
+        else:
+            matched = a >= b
+        return "matched" if matched else "not_matched"
+
+    if op in ("eq", "neq"):
+        if not _is_condition_scalar(actual) or not _is_condition_scalar(expected):
+            return "type_mismatch"
+        equal = _strict_scalar_equal(actual, expected)
+        matched = equal if op == "eq" else not equal
+        return "matched" if matched else "not_matched"
+
+    if op in ("in", "not_in"):
+        if (
+            not _is_condition_scalar(actual)
+            or not isinstance(expected, list)
+            or not all(_is_condition_scalar(item) for item in expected)
+        ):
+            return "type_mismatch"
+        member = any(_strict_scalar_equal(actual, item) for item in expected)
+        matched = member if op == "in" else not member
+        return "matched" if matched else "not_matched"
+
+    if op in ("contains", "matches_prefix"):
+        if not isinstance(actual, str) or not isinstance(expected, str):
+            return "type_mismatch"
+        matched = (expected in actual) if op == "contains" else actual.startswith(expected)
+        return "matched" if matched else "not_matched"
+
+    return "type_mismatch"
+
+
+def _strictest_effect_of(rules: list[Any]) -> str:
+    strictest = "require_approval"
+    for rule in rules:
+        if not isinstance(rule, dict):
+            return "deny"
+        effect = rule.get("effect")
+        if not isinstance(effect, str) or effect not in _DECISION_RANK:
+            return "deny"
+        if effect == "deny":
+            strictest = "deny"
+    return strictest
+
+
 def evaluate_against_bundle(
     payload: dict,
     tool_name: str,
     pdp_state: str = "normal",
     correlation_id: Optional[str] = None,
+    resource_hints: Optional[dict] = None,
 ) -> dict:
     """Evaluate a tool request against an already-verified bundle payload.
 
@@ -139,26 +286,108 @@ def evaluate_against_bundle(
     # The control tier gates on its own, independent of the per-act flag. Omitting
     # this is what let Hermes allow control-tier acts outright while PromptForge
     # and the TypeScript reference evaluator gated them.
-    requires_approval = bool(tool_policy.get("requires_approval")) or tier == "control"
+    base_requires_approval = bool(tool_policy.get("requires_approval")) or tier == "control"
+    base_decision = "require_approval" if base_requires_approval else "allow"
 
     reasons = [f"tier:{tier}"]
     if pdp_state == "grace":
         reasons.append("grace_period")
     if pdp_state == "cached":
         reasons.append("using_cached_bundle")
-    if requires_approval:
-        reasons.append("requires_approval")
+
+    has_rules = "rules" in tool_policy and tool_policy.get("rules") is not None
+    raw_rules = tool_policy.get("rules")
+    if not has_rules or (isinstance(raw_rules, list) and len(raw_rules) == 0):
+        if base_requires_approval:
+            reasons.append("requires_approval")
+        return {
+            "decision": base_decision,
+            "tier": tier,
+            "requires_approval": base_requires_approval,
+            "reasons": reasons,
+            "bundle_version": version,
+            "correlation_id": corr,
+            "pdp_state": pdp_state,
+            # Declared on the entry or absent. Never inferred from the act's name: a host that
+            # groups approvals must be told the grouping, not left to guess it from a spelling.
+            "category": tool_policy.get("category") or None,
+        }
+
+    if not isinstance(raw_rules, list):
+        reasons.append("rule_malformed")
+        return {
+            "decision": "deny",
+            "tier": tier,
+            "requires_approval": True,
+            "reasons": reasons,
+            "bundle_version": version,
+            "correlation_id": corr,
+            "pdp_state": pdp_state,
+            "category": tool_policy.get("category") or None,
+        }
+
+    strictest_rule_effect = _strictest_effect_of(raw_rules)
+    decision = base_decision
+
+    for entry in raw_rules:
+        if not isinstance(entry, dict):
+            decision = "deny"
+            _push_unique(reasons, "rule_malformed")
+            continue
+
+        op = entry.get("op")
+        if not isinstance(op, str) or op not in CONDITION_OPS:
+            decision = "deny"
+            _push_unique(reasons, "rule_invalid_operator")
+            continue
+
+        field = entry.get("field")
+        effect = entry.get("effect")
+        if (
+            not _is_valid_field_path(field)
+            or not isinstance(effect, str)
+            or effect not in _DECISION_RANK
+        ):
+            decision = "deny"
+            _push_unique(reasons, "rule_malformed")
+            continue
+
+        found, actual = _resolve_field(resource_hints, field)
+        if not found:
+            decision = _max_decision(decision, strictest_rule_effect)
+            _push_unique(reasons, f"rule_missing_field:{field}")
+            _push_unique(reasons, f"rule_fail_closed:{strictest_rule_effect}")
+            continue
+
+        outcome = _evaluate_single_predicate(op, actual, entry.get("value"))
+        if outcome == "type_mismatch":
+            decision = _max_decision(decision, strictest_rule_effect)
+            _push_unique(reasons, f"rule_type_mismatch:{field}")
+            _push_unique(reasons, f"rule_fail_closed:{strictest_rule_effect}")
+            continue
+
+        if outcome == "matched":
+            decision = _max_decision(decision, effect)
+            raw_reason = entry.get("reason")
+            tag = (
+                raw_reason.strip()
+                if isinstance(raw_reason, str) and len(raw_reason.strip()) > 0
+                else f"{field}_{op}"
+            )
+            _push_unique(reasons, f"rule_matched:{tag}")
+
+    requires_approval = decision != "allow"
+    if decision == "require_approval":
+        _push_unique(reasons, "requires_approval")
 
     return {
-        "decision": "require_approval" if requires_approval else "allow",
+        "decision": decision,
         "tier": tier,
         "requires_approval": requires_approval,
         "reasons": reasons,
         "bundle_version": version,
         "correlation_id": corr,
         "pdp_state": pdp_state,
-        # Declared on the entry or absent. Never inferred from the act's name: a host that
-        # groups approvals must be told the grouping, not left to guess it from a spelling.
         "category": tool_policy.get("category") or None,
     }
 
@@ -250,7 +479,9 @@ def evaluate_derived(
     listed = [act for act in candidates if act in tools]
 
     if not listed:
-        result = evaluate_against_bundle(payload, tool_name, pdp_state, correlation_id)
+        result = evaluate_against_bundle(
+            payload, tool_name, pdp_state, correlation_id, resource_hints=args
+        )
         reasons = list(result.get("reasons") or [])
         reasons.extend(notes)
         if candidates and not [n for n in notes if not is_informational_note(n)]:
@@ -267,7 +498,12 @@ def evaluate_derived(
     # calling agent wrote, so a facet looser than the base act would be one the agent could
     # claim by writing the trigger string into a command.
     evaluated = [
-        (act, evaluate_against_bundle(payload, act, pdp_state, correlation_id))
+        (
+            act,
+            evaluate_against_bundle(
+                payload, act, pdp_state, correlation_id, resource_hints=args
+            ),
+        )
         for act in [tool_name] + listed
     ]
     worst_act, worst = max(

@@ -17,11 +17,13 @@ interface Vector {
   bundle: string;
   pdp_state: PdpState;
   tool_name: string;
+  resource_hints?: Record<string, unknown>;
   expect: {
     decision: string;
     tier: string;
     requires_approval: boolean;
     reasons: string[];
+    category: string | null;
   };
 }
 
@@ -61,7 +63,13 @@ describe('conformance vectors', () => {
   test.each(vectors.cases.map((c) => [c.id, c] as const))('%s', (_id, vector) => {
     const result = evaluateAgainstBundle(
       bundleFor(vector.bundle),
-      { agent_key: 'conformance', tool_name: vector.tool_name },
+      {
+        agent_key: 'conformance',
+        tool_name: vector.tool_name,
+        ...(vector.resource_hints !== undefined
+          ? { resource_hints: vector.resource_hints }
+          : {}),
+      },
       vector.pdp_state
     );
 
